@@ -128,9 +128,25 @@ int plat_store_save(uint32_t obj, const void *src, uint32_t len)
     return 0;
 }
 
-int plat_jr_read(uint32_t off, void *dst, uint32_t n) { (void)off; (void)dst; (void)n; return -9; }
-int plat_jr_prog(uint32_t off, const void *src, uint32_t n) { (void)off; (void)src; (void)n; return -9; }
-int plat_jr_erase(uint32_t s) { (void)s; return -9; }
+static uint8_t jr_mem[PLAT_JR_NSECTOR * PLAT_JR_SECTOR];
+int plat_jr_read(uint32_t off, void *dst, uint32_t n)
+{
+    if (off + n > sizeof jr_mem) return -9;
+    memcpy(dst, jr_mem + off, n);
+    return 0;
+}
+int plat_jr_prog(uint32_t off, const void *src, uint32_t n)
+{
+    if (off + n > sizeof jr_mem) return -9;
+    memcpy(jr_mem + off, src, n);
+    return 0;
+}
+int plat_jr_erase(uint32_t s)
+{
+    if (s >= PLAT_JR_NSECTOR) return -9;
+    memset(jr_mem + s * PLAT_JR_SECTOR, 0xFF, PLAT_JR_SECTOR);
+    return 0;
+}
 uint32_t plat_jr_prog_us_max(void) { return 0; }
 uint32_t plat_cpu_pct(void) { return 25; }
 uint32_t plat_cpu_max(void) { return 35; }
@@ -320,6 +336,11 @@ static int expect(const char *what, const char *val)
     else if (!strcmp(what, "store_writes")) got = (int)store_writes;
     else if (!strcmp(what, "peak_pct")) got = (int)(peak_out * 100.0f);
     else if (!strcmp(what, "nvoices")) got = g_vis.nvoices;
+    else if (!strcmp(what, "song_mode")) got = g_vis.song_mode;
+    else if (!strcmp(what, "song_idx")) got = g_vis.song_idx;
+    else if (!strcmp(what, "scene_idx")) got = g_vis.scene_idx;
+    else if (!strcmp(what, "n_scenes")) got = club_song_cur()->n_scenes;
+    else if (!strcmp(what, "song_play_mode")) got = g_vis.song_play_mode;
     else { fprintf(stderr, "unknown expect: %s\n", what); return 1; }
 
     if (val[0] == '>') {

@@ -64,7 +64,21 @@ Tap `ARP` to open **TOYBOX** (tap `ARP` again for Page 2: `TOY` Engine / `TGT` `
 
 ---
 
-## 4. Midnight Club FX & Controls Quick Reference
+## 4. Song Mode — Club Scene Arranger (`Hold SEQ` / `SEL + SEQ`)
+
+Unlike a linear tape recorder, Midnight Club's **Song Mode** is a **Club Scene Arranger** with **16 Songs × 32 Scenes** (stored in the 8-sector Flash Journal with CRC32 + 8-level Undo/Redo), including **4 built-in preset Club sets** (`VA-11 2STP`, `DEEP 4X4`, `LDN GARAGE`, `TOY SUITE`):
+
+- **Enter / Exit**: Hold `SEQ` (> 0.4s) or press `SEL + SEQ` to enter `SONG` view; tap `SEQ` to toggle `P1` (Scene Edit: `SLOT / PAT / BARS / TRANS`) and `P2` (Song & Toy: `SONG / TOY / FILL / MODE`).
+- **Per-Scene Controls**: Each scene sets Pattern `A–D`, bar count (`1–16`), 4-track mute mask (`STAB / TOY / BASS / DRUM`), Toybox engine (`TOMBOLA..CELLS`), `fill_exit` (auto-fill on last bar), and DJ transition FX (`NONE`, `HPF^`, `LPFv`, `DUB!`, `CUT`).
+- **Live Performance**:
+  - **White Keys `W1–16`**: Quantized jump to Scene (switches cleanly on next bar; hold `SAVE + W` to duplicate scene).
+  - **Black Keys `B1–4`**: Instant 4-track mute toggles for the selected scene (`B5` = Auto-Fill on exit, `B6` = Lock/Loop current scene).
+  - **`LFO`**: One-tap **Auto-Arrange** — generates an 8-scene Club structure (`INTRO → GROOVE → BUILD → DROP 1 → BREAK → DROP 2 → PEAK → OUTRO`).
+  - **`EDIT + ENV`**: Undo last Song edit.
+
+---
+
+## 5. Midnight Club FX & Controls Quick Reference
 
 - **Club Bus (`FX`)**: Sidechain `DUCK`, Stereo Juno `CHOR`, Tempo-synced Ping-Pong `ECHO`, Plate `REV`, Bipolar DJ Isolator `FILT`.
 - **8 Club Punch-In FX (`Hold FX + White Keys 1–8`, or `FX + SAVE + Key` to latch)**:
@@ -76,15 +90,15 @@ Tap `ARP` to open **TOYBOX** (tap `ARP` again for Page 2: `TOY` Engine / `TGT` `
 
 ---
 
-## 5. Building, Testing & Flashing
+## 6. Building, Testing & Flashing
 
 ```sh
 # Run no-double checks, unit tests, host simulator, and PNG/WAV showcase
 ./tests/run_tests.sh
 
 # Build release FM-1 firmware package (.fwsc)
-./build.sh --release 1.0
+./build.sh --release 1.1
 ```
 
-Release package: `build/midnight-club-1.0.fwsc` (identity `FM-1_870`).
-Flash with `python3 tools/fm1_install.py build/midnight-club-1.0.fwsc` or a compatible Web MIDI FM-1 installer. Always keep the stock `FM-1.fwsc` backup on hand.
+Release package: `build/midnight-club-1.1.fwsc` (identity `FM-1_870`).
+Flash with `python3 tools/fm1_install.py build/midnight-club-1.1.fwsc` or a compatible Web MIDI FM-1 installer. Always keep the stock `FM-1.fwsc` backup on hand.

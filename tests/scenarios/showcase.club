@@ -144,9 +144,22 @@ release FX
 wait 200
 expect view 5
 
-# 11. Mutate + Save + Reboot Persistence
+# 11. Song Mode (Club Scene Arranger)
+press SEL
+tap SEQ
+release SEL
+wait 950
+shot view_song.png
+expect view 6
+expect song_mode 1
+tapkey b0
+tapkey b5
+expect song_play_mode 1
 tap LFO
-wait 250
+wait 200
+expect n_scenes 8
+
+# 12. Save + Reboot Persistence
 tap SAVE
 wait 100
 expect store_writes >0

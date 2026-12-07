@@ -22,7 +22,7 @@ run() {
     fi
 }
 
-run no-double sh -c "$CC -fsyntax-only -std=c99 -O2 -ffp-contract=off -Wall -Wextra -Wdouble-promotion -Werror -Wno-unused-function -DFM_HOST -Ifirmware/src/dsp firmware/src/dsp/club_dsp.c && $PY tools/check_no_double.py firmware/src/dsp/club_dsp.c firmware/src/dsp/club_dsp.h firmware/src/app/club_theory.c firmware/src/app/club_theory.h firmware/src/app/club_seq.c firmware/src/app/club_seq.h firmware/src/app/club_gfx.c firmware/src/app/club_ui.c firmware/src/app/club_project.c firmware/src/app/main_fm1.c firmware/src/main.c"
+run no-double sh -c "$CC -fsyntax-only -std=c99 -O2 -ffp-contract=off -Wall -Wextra -Wdouble-promotion -Werror -Wno-unused-function -DFM_HOST -Ifirmware/src/dsp firmware/src/dsp/club_dsp.c && $PY tools/check_no_double.py firmware/src/dsp/club_dsp.c firmware/src/dsp/club_dsp.h firmware/src/app/club_theory.c firmware/src/app/club_theory.h firmware/src/app/club_seq.c firmware/src/app/club_seq.h firmware/src/app/club_song.c firmware/src/app/club_song.h firmware/src/app/club_gfx.c firmware/src/app/club_ui.c firmware/src/app/club_project.c firmware/src/app/main_fm1.c firmware/src/main.c"
 
 run unit-tests sh -c "$CC -O2 -ffp-contract=off -std=c99 -Wall -Wextra -Werror -Wno-unused-function -Ifirmware/src/dsp tests/host/club_unit_test.c -lm -o $OUT/club_unit_test && $OUT/club_unit_test"
 

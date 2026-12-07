@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include "../app/club_seq.h"
+#include "../app/club_song.h"
 
 #define CLUB_NVOICES     10
 #define CLUB_NDRUM_VOI   6
@@ -54,6 +55,14 @@ typedef struct {
     volatile uint8_t  punch_mask;    /* bits 0..7 */
     volatile int8_t   scope[32];
     volatile uint32_t active_pc_mask;
+    volatile uint8_t  song_mode;
+    volatile uint8_t  song_idx;
+    volatile uint8_t  scene_idx;
+    volatile uint8_t  scene_bar;
+    volatile uint8_t  scene_bars;
+    volatile uint8_t  song_play_mode;
+    volatile uint8_t  song_trans_active;
+    volatile uint8_t  song_queued_scene;
     club_toy_vis_t    toy;
 } club_vis_t;
 
@@ -82,3 +91,19 @@ void club_cmd_live_drum(uint8_t lane, uint8_t vel);
 void club_cmd_punch_fx(uint8_t mask, int latch_mode);
 void club_cmd_midi_pkt(uint32_t pkt);
 void club_cmd_panic(void);
+
+/* Song Arranger Commands */
+enum {
+    SC_EDIT_PAT = 0, SC_EDIT_BARS, SC_EDIT_MUTE, SC_EDIT_TOY,
+    SC_EDIT_TOYON, SC_EDIT_FILL, SC_EDIT_TRANS, SC_EDIT_BIAS,
+    SC_EDIT_NSCENES, SC_EDIT_DUP, SC_EDIT_DEL
+};
+void club_cmd_song_mode(int on);
+void club_cmd_song_select(uint8_t idx);
+void club_cmd_song_jump(uint8_t scene_idx, int immediate);
+void club_cmd_song_playmode(uint8_t mode);
+void club_cmd_song_auto_arrange(void);
+void club_cmd_song_clear(void);
+void club_cmd_song_undo(void);
+void club_cmd_song_redo(void);
+void club_cmd_song_scene_edit(uint8_t scene_idx, uint8_t field, int32_t val);

@@ -24,6 +24,7 @@ static inline float fm_flush_z(float x) { return fm_flush(x); }
 #include "reverb.c"
 #include "../app/club_theory.c"
 #include "../app/club_seq.c"
+#include "../app/club_song.c"
 #include "club_dsp.h"
 
 #ifdef CLUB_NO_MIDI_OUT
@@ -60,7 +61,9 @@ enum {
     CMD_PLAY = 1, CMD_REC, CMD_SET, CMD_PROG, CMD_GROOVE, CMD_EUCLID,
     CMD_DSTEP, CMD_CSLOT, CMD_INSPIRE, CMD_FILL, CMD_TOY_KEY,
     CMD_LIVE_CHORD, CMD_LIVE_NOTE, CMD_LIVE_DRUM,
-    CMD_PUNCH, CMD_PANIC
+    CMD_PUNCH, CMD_PANIC,
+    CMD_SONG_MODE, CMD_SONG_SELECT, CMD_SONG_JUMP, CMD_SONG_PLAYMODE,
+    CMD_SONG_AUTO, CMD_SONG_CLEAR, CMD_SONG_UNDO, CMD_SONG_REDO, CMD_SONG_EDIT
 };
 typedef struct {
     uint8_t  op;
@@ -120,6 +123,19 @@ void club_cmd_live_note(uint8_t id, int on, uint8_t midi, uint8_t vel)
 void club_cmd_live_drum(uint8_t lane, uint8_t vel) { push_cmd(CMD_LIVE_DRUM, lane, vel, 0, 0); }
 void club_cmd_punch_fx(uint8_t mask, int latch) { push_cmd(CMD_PUNCH, mask, (uint8_t)(latch != 0), 0, 0); }
 void club_cmd_panic(void) { push_cmd(CMD_PANIC, 0, 0, 0, 0); }
+
+void club_cmd_song_mode(int on) { push_cmd(CMD_SONG_MODE, (uint8_t)(on != 0), 0, 0, 0); }
+void club_cmd_song_select(uint8_t idx) { push_cmd(CMD_SONG_SELECT, idx, 0, 0, 0); }
+void club_cmd_song_jump(uint8_t sc, int imm) { push_cmd(CMD_SONG_JUMP, sc, (uint8_t)(imm != 0), 0, 0); }
+void club_cmd_song_playmode(uint8_t m) { push_cmd(CMD_SONG_PLAYMODE, m, 0, 0, 0); }
+void club_cmd_song_auto_arrange(void) { push_cmd(CMD_SONG_AUTO, 0, 0, 0, 0); }
+void club_cmd_song_clear(void) { push_cmd(CMD_SONG_CLEAR, 0, 0, 0, 0); }
+void club_cmd_song_undo(void) { push_cmd(CMD_SONG_UNDO, 0, 0, 0, 0); }
+void club_cmd_song_redo(void) { push_cmd(CMD_SONG_REDO, 0, 0, 0, 0); }
+void club_cmd_song_scene_edit(uint8_t sc, uint8_t field, int32_t val)
+{
+    push_cmd(CMD_SONG_EDIT, sc, field, 0, val);
+}
 
 void club_cmd_midi_pkt(uint32_t pkt)
 {
@@ -244,6 +260,20 @@ static float dc_x_l, dc_y_l, dc_x_r, dc_y_r;
 
 static uint8_t punch_held, punch_latched;
 static inline uint8_t active_punch(void) { return (uint8_t)(punch_held | punch_latched); }
+
+/* Song Arranger runtime state */
+static uint8_t song_scene_idx;
+static uint8_t song_scene_bar;
+static int8_t  song_queued_scene = -1;
+static uint8_t song_play_mode;
+static uint8_t song_saved_pat;
+static uint8_t song_saved_mute;
+static uint8_t song_saved_toy_mode;
+static uint8_t song_saved_toy_on;
+static int16_t trans_dj_override = -1;
+static uint8_t trans_dub_throw;
+static uint8_t trans_stop_cut;
+static uint8_t trans_active_kind;
 
 /* ------------------------------------------------ Sequencer & Toy state --- */
 #define SUB_FRAMES 64u
@@ -827,14 +857,102 @@ static void flush_quantized_toy(float s16_smp)
     qtoy_n = 0;
 }
 
+static void sync_song_vis(void)
+{
+    const club_song_t *s = club_song_cur();
+    uint8_t si = (song_scene_idx < s->n_scenes) ? song_scene_idx : 0u;
+    g_vis.song_idx = (uint8_t)club_song_cur_idx();
+    g_vis.scene_idx = si;
+    g_vis.scene_bar = song_scene_bar;
+    g_vis.scene_bars = s->sc[si].bars;
+    g_vis.song_play_mode = song_play_mode;
+    g_vis.song_trans_active = trans_active_kind;
+    g_vis.song_queued_scene = (song_queued_scene >= 0) ? (uint8_t)song_queued_scene : 255u;
+}
+
+static void apply_song_scene(void)
+{
+    const club_song_t *s = club_song_cur();
+    if (song_scene_idx >= s->n_scenes) song_scene_idx = 0u;
+    {
+        const club_scene_t *sc = &s->sc[song_scene_idx];
+        g_proj.pat_idx = sc->pat_idx & 3u;
+        g_proj.track_mute = sc->mute_mask & 0x0Fu;
+        if (sc->toy_mode < CLUB_NTOY)
+            g_proj.toy_mode = sc->toy_mode;
+        g_proj.toy_on = sc->toy_on ? 1u : 0u;
+    }
+    trans_dj_override = -1;
+    trans_dub_throw = 0;
+    trans_stop_cut = 0;
+    trans_active_kind = TRANS_NONE;
+    sync_song_vis();
+}
+
 static void fire_step_16th(uint8_t step, uint8_t bar, int advance_lanes)
 {
-    const club_pat_t *pt = &g_proj.pat[g_proj.pat_idx & 3u];
+    const club_pat_t *pt;
     float s16_smp = (60.0f / (float)g_proj.bpm / 4.0f) * FM_SR;
     uint8_t slot_idx = (uint8_t)(bar * 4u + (step >> 2));
     uint8_t fill_on = (uint8_t)(live_fill_held || (g_proj.auto_fill && bar == 3u && step >= 8u));
     int l;
 
+    if (g_vis.song_mode) {
+        const club_song_t *s = club_song_cur();
+        if (step == 0u && advance_lanes) {
+            if (song_queued_scene >= 0 && (uint8_t)song_queued_scene < s->n_scenes) {
+                song_scene_idx = (uint8_t)song_queued_scene;
+                song_queued_scene = -1;
+                song_scene_bar = 0u;
+                apply_song_scene();
+            } else {
+                song_scene_bar++;
+                if (song_scene_bar >= s->sc[song_scene_idx].bars) {
+                    song_scene_bar = 0u;
+                    if (song_play_mode == SONG_PLAY_CHAIN) {
+                        uint8_t next = (uint8_t)(song_scene_idx + 1u);
+                        if (next >= s->n_scenes) next = s->loop_song ? 0u : (uint8_t)(s->n_scenes - 1u);
+                        song_scene_idx = next;
+                        apply_song_scene();
+                    }
+                }
+            }
+        }
+        {
+            const club_scene_t *sc = &s->sc[song_scene_idx < s->n_scenes ? song_scene_idx : 0u];
+            int is_last_bar = ((uint8_t)(song_scene_bar + 1u) >= sc->bars);
+            if (is_last_bar && sc->fill_exit && step >= 8u)
+                fill_on = 1u;
+            trans_dj_override = -1;
+            trans_dub_throw = 0;
+            trans_stop_cut = 0;
+            trans_active_kind = TRANS_NONE;
+            if (is_last_bar && sc->trans_fx != TRANS_NONE && step >= 8u) {
+                trans_active_kind = sc->trans_fx;
+                if (sc->trans_fx == TRANS_HPF_UP)
+                    trans_dj_override = (int16_t)(55 + (int)(step - 8u) * 5);
+                else if (sc->trans_fx == TRANS_LPF_DOWN)
+                    trans_dj_override = (int16_t)(45 - (int)(step - 8u) * 5);
+                else if (sc->trans_fx == TRANS_DUB_THROW)
+                    trans_dub_throw = 1u;
+                else if (sc->trans_fx == TRANS_STOP_CUT && step >= 14u)
+                    trans_stop_cut = 1u;
+            } else if (sc->filter_bias != 0) {
+                int fb = (int)g_proj.dj_filter + (int)sc->filter_bias;
+                if (fb < 0) fb = 0;
+                if (fb > 100) fb = 100;
+                trans_dj_override = (int16_t)fb;
+            }
+        }
+        sync_song_vis();
+    } else {
+        trans_dj_override = -1;
+        trans_dub_throw = 0;
+        trans_stop_cut = 0;
+        trans_active_kind = TRANS_NONE;
+    }
+
+    pt = &g_proj.pat[g_proj.pat_idx & 3u];
     g_vis.fill_active = fill_on;
 
     /* 1. Update harmonic chord slot on quarter beats */
@@ -917,6 +1035,12 @@ static void drain_commands(void)
                 for (l = 0; l < CLUB_NLANE; l++) {
                     lane_step[l] = 0;
                     lane_prev_fired[l] = 0;
+                }
+                if (g_vis.song_mode) {
+                    song_scene_idx = 0;
+                    song_scene_bar = 0;
+                    song_queued_scene = -1;
+                    apply_song_scene();
                 }
                 fire_step_16th(0, 0, 0);
             }
@@ -1097,6 +1221,134 @@ static void drain_commands(void)
             for (int i = 0; i < CLUB_NDRUM_VOI; i++) drum_v[i].active = 0;
             punch_held = punch_latched = live_fill_held = 0;
             break;
+        case CMD_SONG_MODE:
+            if (c.a && !g_vis.song_mode) {
+                song_saved_pat = g_proj.pat_idx;
+                song_saved_mute = g_proj.track_mute;
+                song_saved_toy_mode = g_proj.toy_mode;
+                song_saved_toy_on = g_proj.toy_on;
+                g_vis.song_mode = 1;
+                song_scene_idx = 0;
+                song_scene_bar = 0;
+                song_queued_scene = -1;
+                apply_song_scene();
+            } else if (!c.a && g_vis.song_mode) {
+                g_vis.song_mode = 0;
+                g_proj.pat_idx = song_saved_pat;
+                g_proj.track_mute = song_saved_mute;
+                g_proj.toy_mode = song_saved_toy_mode;
+                g_proj.toy_on = song_saved_toy_on;
+                trans_dj_override = -1;
+                trans_dub_throw = 0;
+                trans_stop_cut = 0;
+                trans_active_kind = TRANS_NONE;
+                sync_song_vis();
+            }
+            break;
+        case CMD_SONG_SELECT:
+            club_song_select((int)c.a);
+            song_scene_idx = 0;
+            song_scene_bar = 0;
+            song_queued_scene = -1;
+            if (g_vis.song_mode)
+                apply_song_scene();
+            else
+                sync_song_vis();
+            break;
+        case CMD_SONG_JUMP: {
+            const club_song_t *s = club_song_cur();
+            uint8_t tgt = c.a < s->n_scenes ? c.a : (uint8_t)(s->n_scenes - 1u);
+            if (c.b || !g_vis.playing) {
+                song_scene_idx = tgt;
+                song_scene_bar = 0;
+                song_queued_scene = -1;
+                if (g_vis.song_mode) apply_song_scene();
+                else sync_song_vis();
+            } else {
+                song_queued_scene = (int8_t)tgt;
+                sync_song_vis();
+            }
+            break;
+        }
+        case CMD_SONG_PLAYMODE:
+            song_play_mode = c.a % CLUB_NSONG_PLAYMODE;
+            sync_song_vis();
+            break;
+        case CMD_SONG_AUTO:
+            club_song_push_undo();
+            club_song_auto_arrange(club_song_cur(), &g_proj, &seq_rng);
+            song_scene_idx = 0;
+            song_scene_bar = 0;
+            song_queued_scene = -1;
+            if (g_vis.song_mode) apply_song_scene();
+            else sync_song_vis();
+            break;
+        case CMD_SONG_CLEAR:
+            club_song_push_undo();
+            club_song_clear(club_song_cur(), &g_proj);
+            song_scene_idx = 0;
+            song_scene_bar = 0;
+            song_queued_scene = -1;
+            if (g_vis.song_mode) apply_song_scene();
+            else sync_song_vis();
+            break;
+        case CMD_SONG_UNDO:
+            if (club_song_undo() && g_vis.song_mode) apply_song_scene();
+            else sync_song_vis();
+            break;
+        case CMD_SONG_REDO:
+            if (club_song_redo() && g_vis.song_mode) apply_song_scene();
+            else sync_song_vis();
+            break;
+        case CMD_SONG_EDIT: {
+            club_song_t *s = club_song_cur();
+            uint8_t si = c.a < CLUB_MAX_SCENES ? c.a : 0u;
+            club_scene_t *sc = &s->sc[si];
+            club_song_push_undo();
+            switch (c.b) {
+            case SC_EDIT_PAT:     sc->pat_idx = (uint8_t)((c.v % 4 + 4) % 4); break;
+            case SC_EDIT_BARS:    sc->bars = (uint8_t)(c.v < 1 ? 1 : c.v > 16 ? 16 : c.v); break;
+            case SC_EDIT_MUTE:    sc->mute_mask = (uint8_t)(c.v & 0x0Fu); break;
+            case SC_EDIT_TOY:     sc->toy_mode = (uint8_t)((c.v % CLUB_NTOY + CLUB_NTOY) % CLUB_NTOY); break;
+            case SC_EDIT_TOYON:   sc->toy_on = (uint8_t)(c.v != 0); break;
+            case SC_EDIT_FILL:    sc->fill_exit = (uint8_t)(c.v != 0); break;
+            case SC_EDIT_TRANS:   sc->trans_fx = (uint8_t)((c.v % CLUB_NTRANS + CLUB_NTRANS) % CLUB_NTRANS); break;
+            case SC_EDIT_BIAS:    sc->filter_bias = (int8_t)(c.v < -40 ? -40 : c.v > 40 ? 40 : c.v); break;
+            case SC_EDIT_NSCENES: {
+                uint8_t nn = (uint8_t)(c.v < 1 ? 1 : c.v > (int32_t)CLUB_MAX_SCENES ? (int32_t)CLUB_MAX_SCENES : c.v);
+                while (s->n_scenes < nn) {
+                    s->sc[s->n_scenes] = s->sc[s->n_scenes - 1u];
+                    s->sc[s->n_scenes].active = 1u;
+                    s->n_scenes++;
+                }
+                s->n_scenes = nn;
+                break;
+            }
+            case SC_EDIT_DUP:
+                if (s->n_scenes < CLUB_MAX_SCENES) {
+                    uint8_t dst = s->n_scenes;
+                    s->sc[dst] = *sc;
+                    s->sc[dst].active = 1u;
+                    s->n_scenes++;
+                }
+                break;
+            case SC_EDIT_DEL:
+                if (s->n_scenes > 1u && si < s->n_scenes) {
+                    uint8_t k;
+                    for (k = si; k + 1u < s->n_scenes; k++) s->sc[k] = s->sc[k + 1u];
+                    s->n_scenes--;
+                    if (song_scene_idx >= s->n_scenes) song_scene_idx = (uint8_t)(s->n_scenes - 1u);
+                }
+                break;
+            default: break;
+            }
+            s->crc = club_song_crc32(s);
+            if (g_vis.song_mode && si == song_scene_idx)
+                apply_song_scene();
+            else
+                sync_song_vis();
+            break;
+        }
         default: break;
         }
     }
@@ -1124,6 +1376,18 @@ void club_dsp_init(void)
     amb_gain_sm = 0.0f;
 
     club_toy_init(&toy_st, 0x20261201u);
+    club_song_bank_init();
+    club_song_init_presets(&g_proj);
+    song_scene_idx = 0;
+    song_scene_bar = 0;
+    song_queued_scene = -1;
+    song_play_mode = SONG_PLAY_CHAIN;
+    g_vis.song_mode = 0;
+    trans_dj_override = -1;
+    trans_dub_throw = 0;
+    trans_stop_cut = 0;
+    trans_active_kind = TRANS_NONE;
+    sync_song_vis();
     seq_phase = 0.0f;
     seq_step = 0;
     seq_bar = 0;
@@ -1170,9 +1434,9 @@ void club_dsp_render(int32_t *out_lr, uint32_t n_frames, uint32_t master_q12)
         amb_reset_head(&amb_r, amb_cur_type, (CLUB_AMB[amb_cur_type].samples / CLUB_ADPCM_BLOCK) / 2u);
     }
 
-    /* SPIN Punch-FX vinyl spinback target */
+    /* SPIN Punch-FX or Song TRANS_STOP_CUT vinyl spinback target */
     {
-        float spd_tgt = (pfx & (1u << 0)) ? 0.0f : 1.0f;
+        float spd_tgt = ((pfx & (1u << 0)) || trans_stop_cut) ? 0.0f : 1.0f;
         if (spd_tgt < tape_stop_spd) tape_stop_spd -= 0.055f;
         else tape_stop_spd += 0.075f;
         tape_stop_spd = fm_clampf(tape_stop_spd, 0.0f, 1.0f);
@@ -1387,14 +1651,14 @@ void club_dsp_render(int32_t *out_lr, uint32_t n_frames, uint32_t master_q12)
             static const float ECHO_DIV[6] = {0.25f, 0.3333f, 0.375f, 0.5f, 0.75f, 1.0f};
             uint32_t echo_dly = (uint32_t)((60.0f / (float)g_proj.bpm) * ECHO_DIV[g_proj.echo_time < 6u ? g_proj.echo_time : 2u] * (FM_SR * 0.5f));
             uint32_t master_grit_div = 1u + (uint32_t)g_proj.grit / 26u;
-            float dj = (float)g_proj.dj_filter * 0.01f;
+            float dj = (trans_dj_override >= 0) ? ((float)trans_dj_override * 0.01f) : ((float)g_proj.dj_filter * 0.01f);
             float dj_k = 0.99f;
             int dj_mode = 0;
 
             if (echo_dly < 256u) echo_dly = 256u;
             if (echo_dly >= ECHO_LEN - 2u) echo_dly = ECHO_LEN - 2u;
 
-            if (pfx & (1u << 3)) { /* DUB throw */
+            if ((pfx & (1u << 3)) || trans_dub_throw) { /* DUB throw */
                 echo_mix_f = 0.82f;
                 echo_fb = 0.80f;
             }

@@ -151,5 +151,34 @@ int main(void)
         club_cmd_live_chord(0, 0, 0, 0);
     }
     printf("ok   dsp: all 16 key patches, 8 bass patches, 6 kits, 4 amb, 6 fill macros clean\n");
+
+    /* 8. Song Mode: 2048 B slot, CRC32, Undo/Redo, Auto-Arrange, and Scene Chain playback */
+    assert(sizeof(club_song_t) == 2048u);
+    assert(CLUB_NSONGS * sizeof(club_song_t) == PLAT_JR_NSECTOR * PLAT_JR_SECTOR);
+    club_dsp_init();
+    for (i = 0; i < 4; i++) {
+        const club_song_t *s = club_song_get(i);
+        assert(club_song_validate(s));
+        assert(s->n_scenes >= 5);
+    }
+    club_cmd_song_mode(1);
+    club_cmd_song_select(0);
+    club_cmd_song_scene_edit(0, SC_EDIT_BARS, 1);
+    club_cmd_song_scene_edit(0, SC_EDIT_TRANS, TRANS_HPF_UP);
+    for (int b = 0; b < 360; b++) {
+        club_dsp_render(ab, 256, 3600);
+        for (i = 0; i < 512; i++) {
+            float s = (float)ab[i] * (1.0f / 8388608.0f);
+            assert(isfinite(s));
+        }
+    }
+    assert(g_vis.song_mode == 1);
+    assert(g_vis.scene_idx >= 1); /* advanced past 1-bar Scene 0! */
+    club_cmd_song_undo();
+    club_dsp_render(ab, 256, 3600);
+    club_cmd_song_auto_arrange();
+    club_dsp_render(ab, 256, 3600);
+    assert(club_song_cur()->n_scenes == 8);
+    printf("ok   song: 2048 B CRC32, 8-level undo, auto-arrange, scene transitions\n");
     return 0;
 }

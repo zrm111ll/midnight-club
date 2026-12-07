@@ -13,11 +13,12 @@ enum {
     VIEW_TOY,
     VIEW_SOUND,
     VIEW_FX,
+    VIEW_SONG,
     CLUB_NVIEW
 };
 
 static const char *const VIEW_NAME[CLUB_NVIEW] = {
-    "HOME", "CHRD", "SEQ", "TOY", "SND", "FX"
+    "HOME", "CHRD", "SEQ", "TOY", "SND", "FX", "SONG"
 };
 static const char *const TRK_SHORT[CLUB_NTRACK] = {"STAB", "TOY ", "BASS", "DRUM"};
 static const char *const KEYMODE_SHORT[CLUB_NKEYMODE] = {"CHRD", "SCAL", "DRUM"};
@@ -31,6 +32,9 @@ static struct {
     uint8_t  seq_page;         /* 0 = 8x16 Grid + P-Lock, 1 = Euclidean Polymeter */
     uint8_t  toy_page;         /* 0 = Toy Params, 1 = Engine/Target/Quant/On */
     uint8_t  fx_page;
+    uint8_t  song_page;        /* 0 = Scene Edit, 1 = Song & Toy/Fill */
+    uint8_t  song_cursor;      /* 0..31 selected scene slot */
+    uint8_t  seq_hold_done;
     int8_t   latched_qual;
     int8_t   held_step_key;    /* -1 or 0..15 while holding W1..16 in SEQ Grid for P-Locks */
     uint8_t  plock_edited;
@@ -39,6 +43,7 @@ static struct {
     uint32_t prev_keys;
     uint32_t home_tap_ms;
     uint32_t home_down_ms;
+    uint32_t seq_down_ms;
     uint32_t env_tap_ms;
     uint32_t save_down_ms;
     uint8_t  save_reset_done;
@@ -365,7 +370,7 @@ static void get_knob_info(int k, knob_disp_t *out)
             club_fmt_int((int)g_proj.track_vol[ui.cur_trk], out->val);
             out->pct = (int)g_proj.track_vol[ui.cur_trk];
         }
-    } else { /* VIEW_FX */
+    } else if (ui.view == VIEW_FX) {
         if (ui.fx_page == 0) {
             if (k == 0) {
                 fmt_copy("DUCK", out->label, 7);
@@ -401,6 +406,49 @@ static void get_knob_info(int k, knob_disp_t *out)
                 fmt_copy("WARM", out->label, 7);
                 club_fmt_int((int)g_proj.tape_warm, out->val);
                 out->pct = (int)g_proj.tape_warm;
+            }
+        }
+    } else if (ui.view == VIEW_SONG) {
+        const club_song_t *s = club_song_cur();
+        uint8_t cur = ui.song_cursor < s->n_scenes ? ui.song_cursor : 0u;
+        const club_scene_t *sc = &s->sc[cur];
+        if (ui.song_page == 0) {
+            if (k == 0) {
+                fmt_copy("SLOT", out->label, 7);
+                club_fmt_int((int)cur + 1, out->val);
+                out->pct = ((int)cur + 1) * 100 / (s->n_scenes ? (int)s->n_scenes : 1);
+            } else if (k == 1) {
+                fmt_copy("PAT", out->label, 7);
+                out->val[0] = (char)('A' + (sc->pat_idx & 3u));
+                out->val[1] = 0;
+                out->pct = ((int)(sc->pat_idx & 3u) + 1) * 25;
+            } else if (k == 2) {
+                fmt_copy("BARS", out->label, 7);
+                club_fmt_int((int)sc->bars, out->val);
+                out->pct = (int)sc->bars * 100 / 16;
+            } else {
+                fmt_copy("TRANS", out->label, 7);
+                fmt_copy(CLUB_TRANS_NAMES[sc->trans_fx < CLUB_NTRANS ? sc->trans_fx : 0u], out->val, 6);
+                out->pct = ((int)sc->trans_fx + 1) * 20;
+            }
+        } else {
+            if (k == 0) {
+                fmt_copy("SONG", out->label, 7);
+                out->val[0] = 'S';
+                club_fmt_int(club_song_cur_idx() + 1, out->val + 1);
+                out->pct = (club_song_cur_idx() + 1) * 100 / CLUB_NSONGS;
+            } else if (k == 1) {
+                fmt_copy("TOY", out->label, 7);
+                fmt_copy(sc->toy_on ? CLUB_TOY_NAMES[sc->toy_mode < CLUB_NTOY ? sc->toy_mode : 0u] : "OFF", out->val, 8);
+                out->pct = sc->toy_on ? ((int)sc->toy_mode + 1) * 20 : 0;
+            } else if (k == 2) {
+                fmt_copy("FILL", out->label, 7);
+                fmt_copy(sc->fill_exit ? "AUTO" : "OFF", out->val, 5);
+                out->pct = sc->fill_exit ? 100 : 0;
+            } else {
+                fmt_copy("MODE", out->label, 7);
+                fmt_copy(g_vis.song_play_mode == SONG_PLAY_LOOP_SCENE ? "LOCK" : "CHAIN", out->val, 6);
+                out->pct = g_vis.song_play_mode == SONG_PLAY_LOOP_SCENE ? 100 : 40;
             }
         }
     }
@@ -542,7 +590,7 @@ static void adjust_knob(int k, int32_t d)
         } else {
             club_cmd_set((uint16_t)(CP_VOL_STAB + ui.cur_trk), (int32_t)g_proj.track_vol[ui.cur_trk] + d * 4);
         }
-    } else { /* VIEW_FX */
+    } else if (ui.view == VIEW_FX) {
         if (ui.fx_page == 0) {
             if (k == 0) club_cmd_set(CP_DUCK, (int32_t)g_proj.duck + d * 4);
             else if (k == 1) club_cmd_set(CP_ECHO_MIX, (int32_t)g_proj.echo_mix + d * 4);
@@ -554,6 +602,45 @@ static void adjust_knob(int k, int32_t d)
             else if (k == 2) club_cmd_set(CP_CHORUS_MIX, (int32_t)g_proj.chorus_mix + d * 4);
             else club_cmd_set(CP_WARM, (int32_t)g_proj.tape_warm + d * 4);
         }
+    } else if (ui.view == VIEW_SONG) {
+        const club_song_t *s = club_song_cur();
+        uint8_t cur = ui.song_cursor < s->n_scenes ? ui.song_cursor : 0u;
+        const club_scene_t *sc = &s->sc[cur];
+        if (ui.song_page == 0) {
+            if (k == 0) {
+                ui.song_cursor = (uint8_t)(((int)cur + step + (int)s->n_scenes) % (int)s->n_scenes);
+            } else if (k == 1) {
+                club_cmd_song_scene_edit(cur, SC_EDIT_PAT, (int32_t)sc->pat_idx + step);
+            } else if (k == 2) {
+                club_cmd_song_scene_edit(cur, SC_EDIT_BARS, (int32_t)sc->bars + step);
+            } else {
+                club_cmd_song_scene_edit(cur, SC_EDIT_TRANS, (int32_t)sc->trans_fx + step);
+            }
+        } else {
+            if (k == 0) {
+                int ns = (club_song_cur_idx() + step + CLUB_NSONGS) % CLUB_NSONGS;
+                ui.song_cursor = 0;
+                club_cmd_song_select((uint8_t)ns);
+            } else if (k == 1) {
+                if (!sc->toy_on && step > 0) {
+                    club_cmd_song_scene_edit(cur, SC_EDIT_TOYON, 1);
+                } else {
+                    int nt = (int)sc->toy_mode + step;
+                    if (nt < 0 || nt >= CLUB_NTOY)
+                        club_cmd_song_scene_edit(cur, SC_EDIT_TOYON, 0);
+                    else {
+                        club_cmd_song_scene_edit(cur, SC_EDIT_TOYON, 1);
+                        club_cmd_song_scene_edit(cur, SC_EDIT_TOY, nt);
+                    }
+                }
+            } else if (k == 2) {
+                club_cmd_song_scene_edit(cur, SC_EDIT_FILL, d > 0 ? 1 : 0);
+            } else {
+                club_cmd_song_playmode(d > 0 ? SONG_PLAY_LOOP_SCENE : SONG_PLAY_CHAIN);
+            }
+        }
+        song_mark_dirty(club_song_cur_idx());
+        return;
     }
     project_mark_dirty();
 }
@@ -597,8 +684,14 @@ static void draw_top_hud(uint16_t c_bg, uint16_t c_line, uint16_t c_txt,
     club_fmt_int((int)g_proj.bpm, b);
     cv_text(18, 4, &FONT_B, b, c_txt);
 
-    /* Pattern badge A-D */
-    {
+    /* Pattern badge A-D or Song badge S1..16 */
+    if (g_vis.song_mode) {
+        char sb[5];
+        sb[0] = 'S';
+        club_fmt_int((int)g_vis.song_idx + 1, sb + 1);
+        draw_bevel_card(46, 3, 24, 17, c_card, c_edge, c_bg, c_pink);
+        cv_text(49, 5, &FONT_XS, sb, c_pink);
+    } else {
         char pb[2] = {(char)('A' + (g_proj.pat_idx & 3u)), 0};
         draw_bevel_card(49, 3, 17, 17, c_card, c_edge, c_bg, c_line);
         cv_text(54, 4, &FONT_B, pb, c_cyan);
@@ -890,7 +983,7 @@ static void ui_overlay(int32_t sy, int32_t sh)
                 if (muted) cv_text(mx + 10, 96, &FONT_XS, "MUTE", c_pink);
             }
             cv_text(10, 174, &FONT_XS, "ALGO:TRK  EDIT+W1-4:MUTE  W5-7:KEYMD", c_txt);
-        } else { /* VIEW_FX */
+        } else if (ui.view == VIEW_FX) {
             draw_bevel_card(6, 26, 228, 21, c_card, c_mid, c_bg, c_line);
             cv_text(12, 28, &FONT_B, "MIDNIGHT DJ DECK", c_cyan);
             cv_text(152, 30, &FONT_XS, club_amb_name(g_proj.amb_type), c_mint);
@@ -907,6 +1000,92 @@ static void ui_overlay(int32_t sy, int32_t sh)
                                 on ? c_cyan : c_line);
                 cv_text(px + (27 - tw) / 2, 169, &FONT_XS, CLUB_PUNCH_NAMES[i], on ? C_WHITE : c_txt);
             }
+        } else { /* VIEW_SONG: Club Scene Arranger Timeline */
+            const club_song_t *s = club_song_cur();
+            uint8_t cur = ui.song_cursor < s->n_scenes ? ui.song_cursor : 0u;
+            int start = (int)cur - 1;
+            if (start < 0) start = 0;
+            if (start + 4 > (int)s->n_scenes && s->n_scenes >= 4) start = (int)s->n_scenes - 4;
+
+            /* Top Song Header */
+            draw_bevel_card(6, 26, 228, 20, c_card, c_mid, c_bg, c_line);
+            cv_text(12, 28, &FONT_S, s->name, c_cyan);
+            {
+                char sb[16];
+                sb[0] = 'B';
+                club_fmt_int((int)g_vis.scene_bar + 1, sb + 1);
+                {
+                    int ln = 0; while (sb[ln]) ln++;
+                    sb[ln++] = '/';
+                    club_fmt_int((int)(g_vis.scene_bars ? g_vis.scene_bars : 1), sb + ln);
+                }
+                cv_text(114, 30, &FONT_XS, sb, c_mint);
+            }
+            cv_text(158, 30, &FONT_XS,
+                    g_vis.song_play_mode == SONG_PLAY_LOOP_SCENE ? "LOCK" : "CHAIN",
+                    g_vis.song_play_mode == SONG_PLAY_LOOP_SCENE ? c_pink : c_txt);
+            cv_text(212, 30, &FONT_XS, ui.song_page ? "P2" : "P1", c_pink);
+
+            /* 4 Visible Scene Cards (53px wide each) */
+            for (i = 0; i < 4; i++) {
+                int si = start + i;
+                int bx = 8 + i * 57;
+                int by = 52;
+                if (si >= (int)s->n_scenes) {
+                    draw_bevel_card(bx, by, 53, 108, c_bg, c_line, c_ink, c_line);
+                    cv_text(bx + 18, by + 46, &FONT_S, "--", c_line);
+                    continue;
+                }
+                {
+                    const club_scene_t *sc = &s->sc[si];
+                    int is_play = (g_vis.song_mode && si == (int)g_vis.scene_idx);
+                    int is_cur  = (si == (int)cur);
+                    int is_q    = (si == (int)g_vis.song_queued_scene);
+                    uint16_t bd = is_play ? c_cyan : (is_cur ? c_pink : c_line);
+                    char hdr[8];
+                    draw_bevel_card(bx, by, 53, 108, is_play ? c_mid : c_card,
+                                    is_play ? c_cyan : c_edge, c_bg, bd);
+                    if (is_play) {
+                        int pw = ((int)g_vis.scene_bar + 1) * 49 / (sc->bars ? (int)sc->bars : 1);
+                        if (pw < 2) pw = 2;
+                        cv_rect(bx + 2, by + 2, pw, 2, c_cyan);
+                    }
+                    club_fmt_int(si + 1, hdr);
+                    {
+                        int ln = 0; while (hdr[ln]) ln++;
+                        hdr[ln++] = ' ';
+                        hdr[ln++] = (char)('A' + (sc->pat_idx & 3u));
+                        hdr[ln] = 0;
+                    }
+                    cv_text(bx + 5, by + 7, &FONT_S, hdr, is_play ? c_cyan : (is_cur ? c_pink : c_txt));
+                    if (is_q) cv_text(bx + 37, by + 9, &FONT_XS, ">>", c_mint);
+
+                    /* 4-Track Mute Matrix Bars: STAB, TOY, BASS, DRUM */
+                    for (j = 0; j < 4; j++) {
+                        int my = by + 28 + j * 12;
+                        int unmuted = !((sc->mute_mask >> j) & 1u);
+                        uint16_t mc = unmuted ? (j == 0 ? c_cyan : (j == 1 ? c_mint : (j == 2 ? c_teal : c_pink))) : c_bg;
+                        cv_rect(bx + 6, my, 41, 8, mc);
+                        if (!unmuted) cv_rect(bx + 6, my + 3, 41, 2, c_line);
+                        cv_text(bx + 8, my - 1, &FONT_XS, TRK_SHORT[j], unmuted ? c_ink : c_line);
+                    }
+
+                    /* Bars & Toy / Transition footer */
+                    club_fmt_int((int)sc->bars, hdr);
+                    {
+                        int ln = 0; while (hdr[ln]) ln++;
+                        hdr[ln++] = 'B'; hdr[ln] = 0;
+                    }
+                    cv_text(bx + 5, by + 78, &FONT_XS, hdr, c_txt);
+                    if (sc->fill_exit) cv_text(bx + 26, by + 78, &FONT_XS, "FIL", c_pink);
+                    if (sc->trans_fx != TRANS_NONE)
+                        cv_text(bx + 5, by + 92, &FONT_XS, CLUB_TRANS_NAMES[sc->trans_fx], c_mint);
+                    else if (sc->toy_on)
+                        cv_text(bx + 5, by + 92, &FONT_XS, CLUB_TOY_NAMES[sc->toy_mode], c_cyan);
+                }
+            }
+
+            cv_text(6, 170, &FONT_XS, "W1-16:JUMP B1-4:MUTE LFO:AUTO SEQ:P2", c_txt);
         }
     }
 
@@ -973,8 +1152,32 @@ static void handle_keys_and_buttons(void)
 
     if (pressed & (1u << B_SEL)) ui.view = VIEW_CHORD;
     if (pressed & (1u << B_SEQ)) {
-        if (ui.view == VIEW_SEQ) ui.seq_page ^= 1u;
-        else ui.view = VIEW_SEQ;
+        ui.seq_down_ms = now;
+        ui.seq_hold_done = 0;
+        if (btns & (1u << B_SEL)) {
+            ui.view = VIEW_SONG;
+            ui.seq_hold_done = 1;
+            club_cmd_song_mode(1);
+            ui_toast("SONG MODE", club_song_cur()->name, 850u);
+        } else if (ui.view == VIEW_SONG) {
+            ui.song_page ^= 1u;
+        } else if (ui.view == VIEW_SEQ) {
+            ui.seq_page ^= 1u;
+        } else {
+            ui.view = VIEW_SEQ;
+        }
+    }
+    if ((btns & (1u << B_SEQ)) && !ui.seq_hold_done && (now - ui.seq_down_ms) > 380u) {
+        ui.seq_hold_done = 1;
+        if (ui.view == VIEW_SONG && g_vis.song_mode) {
+            club_cmd_song_mode(0);
+            ui.view = VIEW_SEQ;
+            ui_toast("PATTERN MODE", "EXITED SONG", 800u);
+        } else {
+            club_cmd_song_mode(1);
+            ui.view = VIEW_SONG;
+            ui_toast("SONG MODE", club_song_cur()->name, 850u);
+        }
     }
     if (pressed & (1u << B_ARP)) {
         if (ui.view == VIEW_TOY) ui.toy_page ^= 1u;
@@ -992,9 +1195,12 @@ static void handle_keys_and_buttons(void)
         project_mark_dirty();
     }
 
-    /* ENV = Live Fill (hold), double-tap = Auto-Fill toggle */
+    /* ENV = Live Fill (hold), double-tap = Auto-Fill toggle (EDIT+ENV in SONG = Undo) */
     if (pressed & (1u << B_ENV)) {
-        if (btns & (1u << B_LFO)) {
+        if (ui.view == VIEW_SONG && (btns & (1u << B_EDIT))) {
+            club_cmd_song_undo();
+            ui_toast("SONG", "UNDO", 700u);
+        } else if (btns & (1u << B_LFO)) {
             club_cmd_inspire(-1);
             ui_toast("NEW JAM", CLUB_TOY_NAMES[g_proj.toy_mode], 1000u);
             project_mark_dirty();
@@ -1011,9 +1217,14 @@ static void handle_keys_and_buttons(void)
     if (released & (1u << B_ENV))
         club_cmd_fill(0);
 
-    /* LFO = Mutate Track (or LFO+ENV = New Jam) */
+    /* LFO = Mutate Track (or in SONG: Auto-Arrange full Club Set!) */
     if (pressed & (1u << B_LFO)) {
-        if (btns & (1u << B_ENV)) {
+        if (ui.view == VIEW_SONG) {
+            club_cmd_song_auto_arrange();
+            ui.song_cursor = 0;
+            song_mark_dirty(club_song_cur_idx());
+            ui_toast("AUTO-ARRANGE", "8 CLUB SCENES!", 950u);
+        } else if (btns & (1u << B_ENV)) {
             club_cmd_inspire(-1);
             ui_toast("NEW JAM", CLUB_TOY_NAMES[g_proj.toy_mode], 1000u);
         } else {
@@ -1074,6 +1285,10 @@ static void handle_keys_and_buttons(void)
                 project_mark_dirty();
             } else if (ui.view == VIEW_SEQ) {
                 ui.drum_lane = (uint8_t)(((int)ui.drum_lane + (ds > 0 ? 1 : -1) + CLUB_NLANE) % CLUB_NLANE);
+            } else if (ui.view == VIEW_SONG) {
+                int nn = (int)club_song_cur()->n_scenes + (ds > 0 ? 1 : -1);
+                club_cmd_song_scene_edit(ui.song_cursor, SC_EDIT_NSCENES, nn);
+                song_mark_dirty(club_song_cur_idx());
             } else {
                 club_cmd_set(CP_BPM, (int32_t)g_proj.bpm + ds);
                 project_mark_dirty();
@@ -1217,6 +1432,38 @@ static void handle_keys_and_buttons(void)
                 if (k_edge & (1u << BLACK_K[i]))
                     club_cmd_toy_key((uint8_t)i, 1);
             }
+        } else if (ui.view == VIEW_SONG) {
+            uint32_t k_edge = (keys & ~ui.prev_keys);
+            const club_song_t *s = club_song_cur();
+            uint8_t cur = ui.song_cursor < s->n_scenes ? ui.song_cursor : 0u;
+            for (i = 0; i < 16; i++) {
+                if (k_edge & (1u << WHITE_K[i])) {
+                    if (btns & (1u << B_SAVE)) {
+                        club_cmd_song_scene_edit(cur, SC_EDIT_DUP, 0);
+                        song_mark_dirty(club_song_cur_idx());
+                        ui_toast("SCENE", "DUPLICATED", 700u);
+                    } else if (i < (int)s->n_scenes) {
+                        ui.song_cursor = (uint8_t)i;
+                        club_cmd_song_jump((uint8_t)i, 0);
+                    }
+                }
+            }
+            for (i = 0; i < 4; i++) {
+                if (k_edge & (1u << BLACK_K[i])) {
+                    uint8_t nm = (uint8_t)(s->sc[cur].mute_mask ^ (1u << i));
+                    club_cmd_song_scene_edit(cur, SC_EDIT_MUTE, nm);
+                    song_mark_dirty(club_song_cur_idx());
+                }
+            }
+            if (k_edge & (1u << BLACK_K[4])) {
+                club_cmd_song_scene_edit(cur, SC_EDIT_FILL, !s->sc[cur].fill_exit);
+                song_mark_dirty(club_song_cur_idx());
+            }
+            if (k_edge & (1u << BLACK_K[5])) {
+                uint8_t pm = g_vis.song_play_mode == SONG_PLAY_LOOP_SCENE ? SONG_PLAY_CHAIN : SONG_PLAY_LOOP_SCENE;
+                club_cmd_song_playmode(pm);
+                ui_toast("SONG", pm == SONG_PLAY_LOOP_SCENE ? "LOCK SCENE" : "CHAIN MODE", 700u);
+            }
         } else {
             /* Musical Performance Keyboard (CHORD / SCALE / DRUMPAD) */
             uint32_t ch = keys ^ ui.prev_keys;
@@ -1280,6 +1527,8 @@ static void update_leds(void)
     else if (ui.view == VIEW_TOY) b |= 1u << B_ARP;
     else if (ui.view == VIEW_SOUND) b |= 1u << B_EDIT;
     else if (ui.view == VIEW_FX) b |= 1u << B_FX;
+    else if (ui.view == VIEW_SONG) b |= 1u << B_SEQ;
+    if (g_vis.song_mode && ui.view != VIEW_SONG) db |= 1u << B_SEQ;
 
     if (g_vis.playing) b |= 1u << B_PLAY;
     if (g_vis.recording) b |= 1u << B_REC;
@@ -1319,6 +1568,15 @@ static void update_leds(void)
             if (tv->hit_flash)
                 k |= 1u << WHITE_K[tv->last_midi % 16u];
         }
+    } else if (ui.view == VIEW_SONG) {
+        const club_song_t *s = club_song_cur();
+        uint8_t cur = ui.song_cursor < s->n_scenes ? ui.song_cursor : 0u;
+        for (i = 0; i < 16 && i < (int)s->n_scenes; i++)
+            dk |= 1u << WHITE_K[i];
+        if (g_vis.scene_idx < 16u)
+            k |= 1u << WHITE_K[g_vis.scene_idx];
+        for (i = 0; i < 4; i++)
+            if (!((s->sc[cur].mute_mask >> i) & 1u)) k |= 1u << BLACK_K[i];
     } else {
         for (i = 0; i < (int)g_vis.chord_n; i++) {
             uint8_t pc = g_vis.chord_notes[i] % 12u;
