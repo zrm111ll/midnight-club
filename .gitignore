@@ -1,0 +1,4 @@
+build/
+*.fwsc
+__pycache__/
+.DS_Store

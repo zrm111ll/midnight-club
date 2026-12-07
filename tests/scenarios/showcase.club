@@ -1,0 +1,156 @@
+# Midnight Club showcase scenario: captures all views, themes, P-Locks, Euclid, and 5 Creative Toys + 10s WAV demo
+master 3400
+wav demo.wav
+
+# 1. Boot & VA-11 Neon Bar Home View
+wait 1050
+shot home_va11.png
+expect view 0
+expect theme 0
+expect playing 1
+expect races 0
+expect peak_pct >2
+
+# 2. Pure Midnight Bar Mode (double tap HOME)
+tap HOME
+wait 60
+tap HOME
+wait 200
+shot home_pure.png
+expect pure 1
+tap HOME
+wait 150
+expect pure 0
+
+# 3. Hold ENV for LIVE FILL (bartender shakes cocktail shaker + FILL! HUD)
+press ENV
+wait 280
+shot home_fill.png
+expect fill 1
+release ENV
+wait 120
+
+# 4. Tokyo 2AM Theme
+tap GLO
+wait 120
+shot home_tokyo.png
+expect theme 1
+tap GLO
+tap GLO
+tap GLO
+wait 120
+expect theme 0
+
+# 5. Chord & Bass Studio
+tap SEL
+wait 700
+turn K1 1
+wait 350
+shot view_chord.png
+expect view 1
+expect prog 1
+
+# 6. Drum Sequencer Grid + Hold W1 + Turn K1/K2 for P-Lock Inspector
+tap SEQ
+wait 250
+key w0 down
+wait 80
+turn K1 1
+turn K2 1
+wait 120
+shot view_seq_grid.png
+expect view 2
+expect prob 1
+expect cond 1
+key w0 up
+wait 80
+
+# 7. Euclidean Polymeter Visualizer (tap SEQ again)
+tap SEQ
+wait 150
+turn K1 1
+turn K2 -3
+wait 250
+shot view_seq_euclid.png
+expect seq_page 1
+expect euclid_len 13
+
+# 8. Toybox: all 5 Creative Sequencer Engines!
+tap ARP
+wait 350
+tapkey w2
+tapkey w6
+wait 250
+shot view_toy_tombola.png
+expect view 3
+expect toy 0
+
+# Switch to Orbit
+tap ARP
+wait 60
+turn K1 1
+tap ARP
+wait 450
+shot view_toy_orbit.png
+expect toy 1
+
+# Switch to Turing Machine
+tap ARP
+wait 60
+turn K1 1
+tap ARP
+wait 550
+shot view_toy_turing.png
+expect toy 2
+
+# Switch to Pinball
+tap ARP
+wait 60
+turn K1 1
+tap ARP
+tapkey w4
+tapkey w11
+wait 350
+shot view_toy_pinball.png
+expect toy 3
+
+# Switch to Cells (8x8 Game of Life)
+tap ARP
+wait 60
+turn K1 1
+tap ARP
+tapkey w3
+wait 450
+shot view_toy_cells.png
+expect toy 4
+
+# 9. Sound & Mixer View
+tap EDIT
+wait 200
+turn K1 1
+wait 200
+shot view_sound.png
+expect view 4
+
+# 10. Midnight DJ Deck + Punch-In FX
+tap FX
+wait 250
+press FX
+key w3 down
+wait 400
+shot view_fx.png
+key w3 up
+release FX
+wait 200
+expect view 5
+
+# 11. Mutate + Save + Reboot Persistence
+tap LFO
+wait 250
+tap SAVE
+wait 100
+expect store_writes >0
+wavstop
+reboot
+wait 200
+expect races 0
